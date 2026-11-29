@@ -10,7 +10,8 @@ cloud-less firmware) and provides:
 - a **Clients page** (`/clients`), filterable and sortable, with a **Health** column (flapping / roaming / weak signal over a rolling window) and a "problems only" filter; `/api/clients`;
 - a **Leases page** (`/leases`) with the DHCP/ARP table (IP/MAC/host, reserved vs dynamic, expiry, online, node); `/api/leases`;
 - a **Security page** (`/security`) with posture (firewall, remote management, DMZ, UPnP, WPS, default admin password, …) and exposed ports; `/api/security`; security drift is recorded in the Log;
-- a **Log page** (`/events`) with DFS changes, new devices, node up/down and security drift (persisted to a volume); `/api/events`.
+- a **Radio page** (`/radio`) with per-node radio config (band, channel, width, security, mode) and risk flags — auto channel, 2.4 GHz on 12/13, 40 MHz, WPA3/mixed, DFS — plus steering toggles (client/node, when the firmware exposes them); passphrases are never read or shown; `/api/radio`, `/api/steering`;
+- a **Log page** (`/events`) with DFS changes, new devices, node up/down, mesh re-optimization (backhaul parent change), 2.4 GHz channel moves and security drift (persisted to a volume); `/api/events`.
 
 State is read into a single snapshot (`app/poller.py`), shared by the GUI, the API and MQTT.
 
@@ -24,7 +25,8 @@ State is read into a single snapshot (`app/poller.py`), shared by the GUI, the A
 | `MQTT_HOST` | — | if unset, MQTT is disabled |
 | `MQTT_PORT` | `1883` | |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | — | optional |
-| `ALLOW_WRITES` | `false` | enables the write endpoints (DHCP, reboot) |
+| `ALLOW_WRITES` | `false` | enables the write endpoints (DHCP, reboot, steering) |
+| `AUTH_TOKEN` | — | if set, write endpoints require HTTP Basic auth (any user, this password); separate from the router password |
 
 ### Deployment variables (compose/Swarm)
 

@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JNAP Velop · Radio</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif;
+         background: #0e1116; color: #e6edf3; padding: 1.5rem; }
+  h1 { font-size: 1.2rem; margin: 0 0 .25rem; }
+  h2 { font-size: .9rem; color: #adbac7; margin: 1.25rem 0 .5rem; }
+  nav { margin: -.25rem 0 .75rem; font-size: .85rem; }
+  nav a { text-decoration: none; margin-right: 1rem; }
+  .sub { color: #8b949e; font-size: .8rem; margin-bottom: 1rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .84rem; }
+  th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #21262d; white-space: nowrap; }
+  th { color: #8b949e; font-weight: 500; font-size: .72rem; text-transform: uppercase; }
+  td.muted { color: #6e7681; }
+  .pill { padding: .1rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 600; margin-left:.25rem; }
+  .ok { background: #12301c; color: #3fb950; }
+  .warn { background: #3a2a10; color: #d29922; }
+  .bad { background: #3a1518; color: #f85149; }
+  .dfs { background: #2a1a3a; color: #bc8cff; }
+  .steer { display:flex; gap:1.5rem; flex-wrap:wrap; align-items:center; }
+  .steer label { display:flex; gap:.4rem; align-items:center; color:#adbac7; }
+  #msg { margin-top:.5rem; font-size:.82rem; }
+  .note { color:#6e7681; font-size:.78rem; margin-top:.4rem; }
+</style>
+</head>
+<body>
+  <h1>JNAP Velop</h1>
+  <nav>
+    <a href="/" style="color:#8b949e">Overview</a>
+    <a href="/clients" style="color:#8b949e">Clients</a>
+    <a href="/leases" style="color:#8b949e">Leases</a>
+    <a href="/radio" style="color:#58a6ff">Radio</a>
+    <a href="/security" style="color:#8b949e">Security</a>
+    <a href="/events" style="color:#8b949e">Log</a>
+  </nav>
+  <div class="sub" id="meta">loading…</div>
+
+  <section id="steerbox" style="display:none">
+    <h2>Steering</h2>
+    <div class="steer" id="steer"></div>
+    <div id="msg"></div>
+    <div class="note">Steering can disrupt IoT devices that roam or band-steer poorly. Toggle, then watch the Clients → "problems only" view.</div>
+  </section>
+
+  <h2>Radios (per node)</h2>
+  <table id="t"><thead><tr>
+    <th>Node</th><th>Band</th><th>SSID</th><th>Channel</th><th>Width</th>
+    <th>Security</th><th>Mode</th><th>State</th>
+  </tr></thead><tbody></tbody></table>
+
+<script>
+let WRITES = false, AUTH_REQUIRED = false, TOKEN = null;
+function authHeaders(h = {}) {
+  if (AUTH_REQUIRED) {
+    if (TOKEN == null) TOKEN = prompt('Auth token:') || '';
+    h['Authorization'] = 'Basic ' + btoa(':' + TOKEN);
+  }
+  return h;
+}
+const pill = (t, c) => `<span class="pill ${c}">${t}</span>`;
+const DFS = ch => (ch>=52 && ch<=64) || (ch>=100 && ch<=144);
+
+function flags(r) {
+  let out = '';
+  const band = String(r.band||'');
+  const is24 = band.includes('2.4');
+  if (r.channel === 0) out += pill('auto', 'warn');
+  if (is24 && (r.channel === 12 || r.channel === 13)) out += pill('ch '+r.channel, 'bad');
+  if (is24 && r.width && !/standard|20/i.test(r.width)) out += pill(r.width, 'warn');
+  if (/wpa3|mixed/i.test(r.security||'')) out += pill('WPA3', 'warn');
+  if (!is24 && typeof r.channel === 'number' && DFS(r.channel)) out += pill('DFS', 'dfs');
+  return out;
+}
+
+function renderRadios(data) {
+  const tb = document.querySelector('#t tbody'); tb.innerHTML = '';
+  for (const entry of data) {
+    for (const r of (entry.radios||[])) {
+      const tr = document.createElement('tr');
+      const ch = r.channel === 0 ? 'auto' : (r.channel ?? '—');
+      const en = r.enabled === false ? pill('off','muted') : pill('on','ok');
+      tr.innerHTML = `<td>${entry.node||'—'}</td><td>${r.band||'—'}</td>`
+        + `<td>${r.ssid||'—'}</td><td>${ch}${flags(r)}</td>`
+        + `<td>${r.width||'—'}</td><td>${r.security||'—'}</td>`
+        + `<td class="muted">${r.mode||'—'}</td><td>${en}</td>`;
+      tb.append(tr);
+    }
+  }
+}
+
+const msg = (t, ok) => { const m = document.getElementById('msg'); m.textContent = t; m.style.color = ok ? '#3fb950' : '#f85149'; };
+
+async function loadSteering() {
+  let s;
+  try { s = await (await fetch('/api/steering')).json(); } catch { return; }
+  const avail = s.available || {};
+  const box = document.getElementById('steer'); box.innerHTML = '';
+  const names = Object.keys(avail);
+  if (!names.length) { box.innerHTML = '<span class="note">No steering settings exposed by this firmware.</span>'; }
+  for (const name of names) {
+    const id = 'st_' + name;
+    const wrap = document.createElement('label');
+    wrap.innerHTML = `<input type="checkbox" id="${id}" ${avail[name]?'checked':''} ${WRITES?'':'disabled'}> ${name} steering`;
+    box.append(wrap);
+    wrap.querySelector('input').addEventListener('change', async (e) => {
+      const r = await fetch('/api/steering', {method:'POST',
+        headers: authHeaders({'Content-Type':'application/json'}),
+        body: JSON.stringify({setting:name, enabled:e.target.checked})});
+      if (r.ok) msg(`${name} steering ${e.target.checked?'enabled':'disabled'}`, true);
+      else { if (r.status===401) TOKEN=null; msg(`Error: ${(await r.json()).detail}`, false); e.target.checked=!e.target.checked; }
+    });
+  }
+}
+
+async function load() {
+  try {
+    const d = await (await fetch('/api/radio')).json();
+    document.getElementById('meta').textContent = `updated ${d.updated_iso}`;
+    renderRadios(d.radio || []);
+  } catch { document.getElementById('meta').textContent = 'API unreachable'; }
+}
+
+async function init() {
+  try {
+    const cfg = await (await fetch('/api/config')).json();
+    WRITES = !!cfg.allow_writes; AUTH_REQUIRED = !!cfg.auth_required;
+  } catch {}
+  document.getElementById('steerbox').style.display = 'block';
+  loadSteering();
+  load();
+  setInterval(load, 15000);
+}
+init();
+</script>
+</body>
+</html>
