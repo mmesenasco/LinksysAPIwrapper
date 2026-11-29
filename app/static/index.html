@@ -51,6 +51,11 @@
     <th>Location</th><th>Model</th><th>IP</th><th>Firmware</th><th>Status</th><th></th>
   </tr></thead><tbody></tbody></table>
 
+  <h2>Speedtest (recent)</h2>
+  <table id="sp"><thead><tr>
+    <th>When</th><th>Download</th><th>Upload</th><th>Latency</th><th>Result</th>
+  </tr></thead><tbody></tbody></table>
+
   <section id="mgmt" style="display:none">
     <h2>DHCP reservations</h2>
     <table id="res"><thead><tr><th>MAC</th><th>IP</th><th>Description</th><th></th></tr></thead><tbody></tbody></table>
@@ -94,7 +99,7 @@ async function tick() {
   add('Nodes', s.nodes.length);
   const dfs = (s.backhaul||[]).filter(b => b.is_dfs).length;
   add('DFS links', dfs ? `<span class="pill dfs">${dfs}</span>` : '0');
-  if (s.wan && s.wan.status) add('WAN', s.wan.status);
+  if (s.wan && s.wan.status) add('WAN', s.wan.status + (s.wan.ip ? ` · ${s.wan.ip}` : ''));
 
   const bh = document.querySelector('#bh tbody'); bh.innerHTML = '';
   (s.backhaul||[]).forEach(b => {
@@ -108,6 +113,20 @@ async function tick() {
       + `<td>${rssi}</td><td>${b.speed_mbps!=null?b.speed_mbps.toFixed(0)+' Mbps':'—'}</td>`;
     bh.append(tr);
   });
+
+  const sp = document.querySelector('#sp tbody'); sp.innerHTML = '';
+  (s.speedtest||[]).slice(0, 8).forEach(t => {
+    const tr = el('tr');
+    const when = (() => { const d = new Date(t.timestamp); return isNaN(d) ? (t.timestamp||'—') : d.toLocaleString('en-GB'); })();
+    const okx = t.exit === 'Success';
+    tr.innerHTML = `<td class="muted">${when}</td>`
+      + `<td>${okx ? t.down_mbps + ' Mbps' : '—'}</td>`
+      + `<td>${okx ? t.up_mbps + ' Mbps' : '—'}</td>`
+      + `<td>${okx ? t.latency + ' ms' : '—'}</td>`
+      + `<td>${okx ? '<span class="pill ok">ok</span>' : '<span class="pill muted">'+(t.exit||'?')+'</span>'}</td>`;
+    sp.append(tr);
+  });
+  document.getElementById('sp').style.display = (s.speedtest||[]).length ? '' : 'none';
 
   const nt = document.querySelector('#nodes tbody'); nt.innerHTML = '';
   (s.nodes||[]).forEach(n => {

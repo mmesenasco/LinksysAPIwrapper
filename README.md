@@ -20,7 +20,9 @@ State is read into a single snapshot (`app/poller.py`), shared by the GUI, the A
 | Variable | Default | Notes |
 |---|---|---|
 | `ROUTER_URL` | `http://192.168.1.1` | master router IP |
-| `POLL_INTERVAL` | `30` | seconds between polls |
+| `POLL_INTERVAL` | `30` | fast-tier interval (nodes, clients, backhaul, WAN) |
+| `FAST_INTERVAL` | = `POLL_INTERVAL` | override for the fast tier |
+| `SLOW_INTERVAL` | `300` | slow-tier interval (leases, security, radio, firmware, speedtest) — spares the router |
 | `ROUTER_PASSWORD` / `ROUTER_PASSWORD_FILE` | — | local admin password; the secret takes precedence |
 | `MQTT_HOST` | — | if unset, MQTT is disabled |
 | `MQTT_PORT` | `1883` | |

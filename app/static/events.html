@@ -60,6 +60,8 @@
         <option value="client_flapping">Unstable device</option>
         <option value="backhaul_parent_change">Re-optimization</option>
         <option value="radio_channel_24">2.4 GHz channel</option>
+        <option value="wan_ip_change">WAN IP change</option>
+        <option value="firmware_change">Firmware change</option>
         <option value="node_down">Node offline</option>
         <option value="node_up">Node online</option>
         <option value="security">Security</option>
@@ -86,6 +88,10 @@ const LABEL = {
   client_flapping: ['Unstable', 'down'],
   backhaul_parent_change: ['Re-optimize', 'chan'],
   radio_channel_24: ['2.4G channel', 'chan'],
+  wan_ip_change: ['WAN IP', 'chan'],
+  wan_down: ['WAN down', 'down'],
+  wan_up: ['WAN up', 'up'],
+  firmware_change: ['Firmware', 'up'],
   sec_remote_mgmt_on: ['Security', 'down'],
   sec_dmz_on: ['Security', 'down'],
   sec_upnp_on: ['Security', 'down'],
@@ -120,6 +126,12 @@ function detail(e) {
   if (e.type === 'radio_channel_24')
     return `${e.node}: 2.4 GHz channel ${e.from_channel} → ${e.to_channel}`
       + (e.high ? ' <span class="pill dfs">12/13</span>' : '');
+  if (e.type === 'wan_ip_change')
+    return `Public IP changed: ${e.from_ip} → ${e.to_ip}`;
+  if (e.type === 'wan_down' || e.type === 'wan_up')
+    return `WAN ${e.status||''}`;
+  if (e.type === 'firmware_change')
+    return `${e.node}: firmware ${e.from_version} → ${e.to_version}`;
   if (e.type === 'sec_portforward_added')
     return `New exposed port: ${e.external_port}/${e.protocol} → ${e.internal_ip}`;
   if (e.type === 'sec_portforward_removed')
