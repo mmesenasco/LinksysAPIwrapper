@@ -91,6 +91,43 @@ async def delete_reservation(client: JNAPClient, mac: str) -> dict:
     return {"reservations": res}
 
 
+STEERING_FIELDS = {
+    "client": "isClientSteeringEnabled",
+    "node": "isNodeSteeringEnabled",
+}
+
+
+async def get_steering(client: JNAPClient) -> dict:
+    """Return the steering toggles the firmware actually exposes.
+
+    Only client steering is guaranteed; node steering appears only if the
+    firmware's GetTopologyOptimizationSettings carries that field.
+    """
+    s = await client.call("nodes/topologyoptimization/GetTopologyOptimizationSettings")
+    out = {"available": {}, "raw": {}}
+    for name, key in STEERING_FIELDS.items():
+        if key in s:
+            out["available"][name] = bool(s.get(key))
+    out["raw"] = {k: v for k, v in s.items() if isinstance(v, bool)}
+    return out
+
+
+async def set_steering(client: JNAPClient, setting: str, enabled: bool) -> dict:
+    """Toggle a steering setting (read-modify-write of the whole settings obj)."""
+    key = STEERING_FIELDS.get(setting)
+    if not key:
+        raise ValidationError(f"unknown steering setting: {setting!r}")
+    settings = await client.call(
+        "nodes/topologyoptimization/GetTopologyOptimizationSettings")
+    if key not in settings:
+        raise ValidationError(
+            f"{setting} steering is not exposed by this firmware")
+    settings[key] = bool(enabled)
+    await client.call(
+        "nodes/topologyoptimization/SetTopologyOptimizationSettings", settings)
+    return {"setting": setting, "enabled": bool(enabled)}
+
+
 async def reboot_target(base_url: str, password: str, timeout: float = 10.0) -> None:
     """Reboot a specific device by its own IP (master or child node).
 

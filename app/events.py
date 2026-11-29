@@ -40,6 +40,8 @@ class EventStore:
         self.last_channels: dict[str, tuple] = {}
         self.last_nodes: dict[str, bool] = {}
         self.last_security: dict | None = None
+        self.last_parents: dict[str, str] = {}
+        self.last_24ch: dict[str, int] = {}
         self.persist = True
         self.seeded = False
         self._load()
@@ -143,6 +145,33 @@ class EventStore:
                 if prev is not None and prev != on:
                     self._add("node_up" if on else "node_down", now, node=name)
         self.last_nodes = cur_nodes
+
+        # --- backhaul parent change (mesh re-optimization) ---
+        mesh_stable_now = bool(state.nodes) and all(n.online for n in state.nodes)
+        cur_parents = {b.node or b.node_ip: b.parent_ip for b in state.backhaul}
+        if self.last_parents and mesh_stable_now:
+            for node, parent in cur_parents.items():
+                prev = self.last_parents.get(node)
+                if prev and parent and prev != parent:
+                    self._add("backhaul_parent_change", now,
+                              node=node, from_parent=prev, to_parent=parent)
+        if cur_parents:
+            self.last_parents = cur_parents
+
+        # --- 2.4 GHz node channel changes (12/13 are IoT-hostile) ---
+        for entry in state.radio or []:
+            node = entry.get("node") or "?"
+            for r in entry.get("radios", []) or []:
+                band = str(r.get("band") or "")
+                ch = r.get("channel")
+                if "2.4" not in band or not isinstance(ch, int) or ch == 0:
+                    continue
+                prev = self.last_24ch.get(node)
+                if prev is not None and prev != ch:
+                    self._add("radio_channel_24", now, node=node,
+                              from_channel=prev, to_channel=ch,
+                              high=ch in (12, 13))
+                self.last_24ch[node] = ch
 
         # --- security posture drift ---
         # Skip while the mesh is unstable (e.g. a reboot): snapshots are

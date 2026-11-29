@@ -34,6 +34,7 @@
     <a href="/" style="color:#58a6ff;text-decoration:none;margin-right:1rem">Overview</a>
     <a href="/clients" style="color:#8b949e;text-decoration:none;margin-right:1rem">Clients</a>
     <a href="/leases" style="color:#8b949e;text-decoration:none;margin-right:1rem">Leases</a>
+    <a href="/radio" style="color:#8b949e;text-decoration:none;margin-right:1rem">Radio</a>
     <a href="/security" style="color:#8b949e;text-decoration:none;margin-right:1rem">Security</a>
     <a href="/events" style="color:#8b949e;text-decoration:none">Log</a>
   </nav>
@@ -66,7 +67,14 @@
   </section>
 
 <script>
-let WRITES = false;
+let WRITES = false, AUTH_REQUIRED = false, TOKEN = null;
+function authHeaders(h = {}) {
+  if (AUTH_REQUIRED) {
+    if (TOKEN == null) TOKEN = prompt('Auth token:') || '';
+    h['Authorization'] = 'Basic ' + btoa(':' + TOKEN);
+  }
+  return h;
+}
 const rssiClass = r => r == null ? 'muted' : r >= -70 ? 'ok' : r >= -80 ? 'warn' : 'bad';
 const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
 
@@ -133,14 +141,16 @@ document.addEventListener('click', async (e) => {
   const rb = e.target.closest('.reboot');
   if (rb) {
     if (!confirm(`Reboot node ${rb.dataset.ip}?`)) return;
-    const r = await fetch(`/api/nodes/${rb.dataset.ip}/reboot`, {method:'POST'});
+    const r = await fetch(`/api/nodes/${rb.dataset.ip}/reboot`, {method:'POST', headers: authHeaders()});
+    if (!r.ok && r.status===401) TOKEN=null;
     msg(r.ok ? `Reboot sent to ${rb.dataset.ip}` : `Error: ${(await r.json()).detail}`, r.ok);
     return;
   }
   const dl = e.target.closest('.delres');
   if (dl) {
     if (!confirm(`Remove reservation ${dl.dataset.mac}?`)) return;
-    const r = await fetch(`/api/reservations/${dl.dataset.mac}`, {method:'DELETE'});
+    const r = await fetch(`/api/reservations/${dl.dataset.mac}`, {method:'DELETE', headers: authHeaders()});
+    if (!r.ok && r.status===401) TOKEN=null;
     msg(r.ok ? 'Reservation removed' : `Error: ${(await r.json()).detail}`, r.ok);
     loadReservations();
   }
@@ -150,15 +160,15 @@ document.getElementById('resform').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
   const body = {mac: f.mac.value, ip: f.ip.value, description: f.description.value};
-  const r = await fetch('/api/reservations', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  const r = await fetch('/api/reservations', {method:'POST', headers: authHeaders({'Content-Type':'application/json'}), body: JSON.stringify(body)});
   if (r.ok) { msg('Reservation saved', true); f.reset(); loadReservations(); }
-  else { msg(`Error: ${(await r.json()).detail}`, false); }
+  else { if (r.status===401) TOKEN=null; msg(`Error: ${(await r.json()).detail}`, false); }
 });
 
 async function init() {
   try {
     const cfg = await (await fetch('/api/config')).json();
-    WRITES = !!cfg.allow_writes;
+    WRITES = !!cfg.allow_writes; AUTH_REQUIRED = !!cfg.auth_required;
   } catch {}
   if (WRITES) { document.getElementById('mgmt').style.display = 'block'; loadReservations(); }
   tick();

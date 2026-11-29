@@ -53,6 +53,7 @@ class State:
     clients: list[dict] = field(default_factory=list)
     leases: list[dict] = field(default_factory=list)
     security: dict[str, Any] = field(default_factory=dict)
+    radio: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -64,6 +65,51 @@ class State:
 
 def _props(dev: dict) -> dict:
     return {p["name"]: p.get("value") for p in dev.get("properties", []) or []}
+
+
+def _safe_radio(r: dict) -> dict:
+    """Extract a radio's config WITHOUT any secret (passphrases are dropped)."""
+    s = r.get("settings") or {}
+    return {
+        "radio_id": r.get("radioID"),
+        "band": r.get("band") or s.get("band"),
+        "ssid": s.get("ssid"),
+        "channel": s.get("channel"),
+        "width": s.get("channelWidth"),
+        "security": s.get("security"),
+        "mode": s.get("mode"),
+        "enabled": s.get("isEnabled"),
+        # NB: s.get("wpaPersonalSettings"/"passphrase") deliberately omitted.
+    }
+
+
+async def _collect_radio(client: JNAPClient, nodes: list[Node]) -> list[dict]:
+    """Per-node radio config. GetRadioInfo on the master gives the master's
+    radios; each node is queried on its own IP for its ACTUAL channels. Never
+    returns passphrases.
+    """
+    out: list[dict] = []
+
+    async def one(name: str, ip: str, getter) -> None:
+        info = await getter("wirelessap/GetRadioInfo3")
+        if info is None:
+            info = await getter("wirelessap/GetRadioInfo")
+        if info:
+            out.append({
+                "node": name, "ip": ip,
+                "radios": [_safe_radio(r) for r in info.get("radios", []) or []],
+            })
+
+    master_ip = next((n.ip for n in nodes if n.role == "Master"), "")
+    master_name = next((n.name for n in nodes if n.role == "Master"), "Router")
+    await one(master_name, master_ip,
+              lambda a: client.try_call(a))
+    for node in nodes:
+        if node.role == "Master" or not node.ip:
+            continue
+        await one(node.name, node.ip,
+                  lambda a, ip=node.ip: client.try_call_host(f"http://{ip}", a))
+    return out
 
 
 async def _collect_security(client: JNAPClient) -> dict:
@@ -311,6 +357,7 @@ async def poll(client: JNAPClient) -> State:
             }
 
         st.security = await _collect_security(client)
+        st.radio = await _collect_radio(client, st.nodes)
 
         st.ok = True
     except Exception as exc:  # noqa: BLE001 - surface any failure to the GUI

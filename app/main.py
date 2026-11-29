@@ -6,7 +6,10 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+import base64
+import binascii
+
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -33,6 +36,7 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_USER = os.getenv("MQTT_USERNAME")
 MQTT_PASS = os.getenv("MQTT_PASSWORD")
 ALLOW_WRITES = os.getenv("ALLOW_WRITES", "false").lower() in ("1", "true", "yes")
+AUTH_TOKEN = os.getenv("AUTH_TOKEN", "").strip()   # if set, gates write endpoints
 
 DATA_DIR = os.getenv("DATA_DIR", "/data")
 
@@ -94,6 +98,7 @@ _CLIENTS = (_STATIC / "clients.html").read_text()
 _EVENTS = (_STATIC / "events.html").read_text()
 _LEASES = (_STATIC / "leases.html").read_text()
 _SECURITY = (_STATIC / "security.html").read_text()
+_RADIO = (_STATIC / "radio.html").read_text()
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -173,23 +178,78 @@ class Reservation(BaseModel):
     description: str
 
 
+def require_auth(authorization: str | None = Header(default=None)) -> None:
+    """If AUTH_TOKEN is set, require HTTP Basic auth (any user, that password)."""
+    if not AUTH_TOKEN:
+        return
+    if authorization and authorization.startswith("Basic "):
+        try:
+            decoded = base64.b64decode(authorization[6:]).decode()
+            if decoded.split(":", 1)[-1] == AUTH_TOKEN:
+                return
+        except (binascii.Error, ValueError, UnicodeDecodeError):
+            pass
+    raise HTTPException(401, "authentication required",
+                        headers={"WWW-Authenticate": "Basic"})
+
+
 def _require_writes() -> JNAPClient:
     if not ALLOW_WRITES:
-        raise HTTPException(403, "scritture disabilitate (ALLOW_WRITES non attivo)")
+        raise HTTPException(403, "writes disabled (ALLOW_WRITES is off)")
     if _client is None:
-        raise HTTPException(503, "client non pronto")
+        raise HTTPException(503, "client not ready")
     return _client
 
 
 @app.get("/api/config")
 async def api_config() -> dict:
-    return {"allow_writes": ALLOW_WRITES, "router_url": ROUTER_URL}
+    return {"allow_writes": ALLOW_WRITES, "auth_required": bool(AUTH_TOKEN),
+            "router_url": ROUTER_URL}
+
+
+@app.get("/radio", response_class=HTMLResponse)
+async def radio_page() -> str:
+    return _RADIO
+
+
+@app.get("/api/radio")
+async def api_radio() -> JSONResponse:
+    return JSONResponse({
+        "updated_iso": _state.to_dict()["updated_iso"],
+        "radio": _state.radio,
+    })
+
+
+@app.get("/api/steering")
+async def get_steering() -> dict:
+    if _client is None:
+        raise HTTPException(503, "client not ready")
+    try:
+        return await control.get_steering(_client)
+    except JNAPError as e:
+        raise HTTPException(502, str(e))
+
+
+class Steering(BaseModel):
+    setting: str
+    enabled: bool
+
+
+@app.post("/api/steering")
+async def set_steering(s: Steering, _: None = Depends(require_auth)) -> dict:
+    client = _require_writes()
+    try:
+        return await control.set_steering(client, s.setting, s.enabled)
+    except control.ValidationError as e:
+        raise HTTPException(400, str(e))
+    except JNAPError as e:
+        raise HTTPException(502, str(e))
 
 
 @app.get("/api/reservations")
 async def get_reservations() -> dict:
     if _client is None:
-        raise HTTPException(503, "client non pronto")
+        raise HTTPException(503, "client not ready")
     try:
         return {"reservations": await control.list_reservations(_client)}
     except JNAPError as e:
@@ -197,7 +257,7 @@ async def get_reservations() -> dict:
 
 
 @app.post("/api/reservations")
-async def post_reservation(r: Reservation) -> dict:
+async def post_reservation(r: Reservation, _: None = Depends(require_auth)) -> dict:
     client = _require_writes()
     try:
         return await control.add_reservation(client, r.mac, r.ip, r.description)
@@ -208,7 +268,7 @@ async def post_reservation(r: Reservation) -> dict:
 
 
 @app.delete("/api/reservations/{mac}")
-async def del_reservation(mac: str) -> dict:
+async def del_reservation(mac: str, _: None = Depends(require_auth)) -> dict:
     client = _require_writes()
     try:
         return await control.delete_reservation(client, mac)
@@ -219,7 +279,7 @@ async def del_reservation(mac: str) -> dict:
 
 
 @app.post("/api/nodes/{ip}/reboot")
-async def reboot_node(ip: str) -> dict:
+async def reboot_node(ip: str, _: None = Depends(require_auth)) -> dict:
     _require_writes()
     try:
         control._check_ip(ip)

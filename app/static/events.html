@@ -36,6 +36,7 @@
     <a href="/" style="color:#8b949e">Overview</a>
     <a href="/clients" style="color:#8b949e">Clients</a>
     <a href="/leases" style="color:#8b949e">Leases</a>
+    <a href="/radio" style="color:#8b949e">Radio</a>
     <a href="/security" style="color:#8b949e">Security</a>
     <a href="/events" style="color:#58a6ff">Log</a>
   </nav>
@@ -57,6 +58,8 @@
         <option value="channel_change">Channel change</option>
         <option value="new_device">New device</option>
         <option value="client_flapping">Unstable device</option>
+        <option value="backhaul_parent_change">Re-optimization</option>
+        <option value="radio_channel_24">2.4 GHz channel</option>
         <option value="node_down">Node offline</option>
         <option value="node_up">Node online</option>
         <option value="security">Security</option>
@@ -81,6 +84,8 @@ const LABEL = {
   node_down: ['Node down', 'down'],
   node_up: ['Node up', 'up'],
   client_flapping: ['Unstable', 'down'],
+  backhaul_parent_change: ['Re-optimize', 'chan'],
+  radio_channel_24: ['2.4G channel', 'chan'],
   sec_remote_mgmt_on: ['Security', 'down'],
   sec_dmz_on: ['Security', 'down'],
   sec_upnp_on: ['Security', 'down'],
@@ -110,6 +115,11 @@ function detail(e) {
     return `${e.node}`;
   if (e.type === 'client_flapping')
     return `Unstable device (flapping): ${e.mac||'?'}${e.node?' on '+e.node:''}`;
+  if (e.type === 'backhaul_parent_change')
+    return `${e.node}: parent ${e.from_parent} → ${e.to_parent} (mesh re-optimized)`;
+  if (e.type === 'radio_channel_24')
+    return `${e.node}: 2.4 GHz channel ${e.from_channel} → ${e.to_channel}`
+      + (e.high ? ' <span class="pill dfs">12/13</span>' : '');
   if (e.type === 'sec_portforward_added')
     return `New exposed port: ${e.external_port}/${e.protocol} → ${e.internal_ip}`;
   if (e.type === 'sec_portforward_removed')
