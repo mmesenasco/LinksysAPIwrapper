@@ -42,6 +42,8 @@ class EventStore:
         self.last_security: dict | None = None
         self.last_parents: dict[str, str] = {}
         self.last_24ch: dict[str, int] = {}
+        self.last_wan: dict | None = None
+        self.last_fw: dict[str, str] = {}
         self.persist = True
         self.seeded = False
         self._load()
@@ -172,6 +174,32 @@ class EventStore:
                               from_channel=prev, to_channel=ch,
                               high=ch in (12, 13))
                 self.last_24ch[node] = ch
+
+        # --- WAN status / public IP changes ---
+        wan = state.wan or {}
+        if wan:
+            prev = self.last_wan or {}
+            pstatus, cstatus = prev.get("status"), wan.get("status")
+            if prev and pstatus != cstatus and cstatus:
+                if str(cstatus).lower() == "connected":
+                    self._add("wan_up", now, status=cstatus)
+                elif str(pstatus).lower() == "connected":
+                    self._add("wan_down", now, status=cstatus)
+            pip, cip = prev.get("ip"), wan.get("ip")
+            if prev and pip and cip and pip != cip:
+                self._add("wan_ip_change", now, from_ip=pip, to_ip=cip)
+            self.last_wan = wan
+
+        # --- node firmware version changes (auto-update) ---
+        cur_fw = {n.name: n.firmware for n in state.nodes if n.firmware}
+        if self.last_fw:
+            for name, ver in cur_fw.items():
+                prev = self.last_fw.get(name)
+                if prev and prev != ver:
+                    self._add("firmware_change", now, node=name,
+                              from_version=prev, to_version=ver)
+        if cur_fw:
+            self.last_fw = cur_fw
 
         # --- security posture drift ---
         # Skip while the mesh is unstable (e.g. a reboot): snapshots are

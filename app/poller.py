@@ -54,6 +54,8 @@ class State:
     leases: list[dict] = field(default_factory=list)
     security: dict[str, Any] = field(default_factory=dict)
     radio: list[dict] = field(default_factory=list)
+    firmware: list[dict] = field(default_factory=list)
+    speedtest: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -109,6 +111,39 @@ async def _collect_radio(client: JNAPClient, nodes: list[Node]) -> list[dict]:
             continue
         await one(node.name, node.ip,
                   lambda a, ip=node.ip: client.try_call_host(f"http://{ip}", a))
+    return out
+
+
+async def _collect_firmware(client: JNAPClient, nodes: list[Node]) -> list[dict]:
+    """Per-node last successful firmware-update check (UUID → node name)."""
+    uuid_to_name = {n.device_id: n.name for n in nodes}
+    fw = await client.try_call("nodes/firmwareupdate/GetFirmwareUpdateStatus")
+    out: list[dict] = []
+    if fw:
+        for e in fw.get("firmwareUpdateStatus", []) or []:
+            uuid = e.get("deviceUUID", "")
+            out.append({"node": uuid_to_name.get(uuid, uuid),
+                        "last_check": e.get("lastSuccessfulCheckTime")})
+    return out
+
+
+async def _collect_speedtest(client: JNAPClient, limit: int = 20) -> list[dict]:
+    """Stored WAN speedtest history (newest first). Bandwidth kbps → Mbps."""
+    r = await client.try_call("healthcheck/GetHealthCheckResults",
+                              {"includeModuleResults": True})
+    out: list[dict] = []
+    if r:
+        for e in r.get("healthCheckResults", []) or []:
+            st = e.get("speedTestResult") or {}
+            out.append({
+                "timestamp": e.get("timestamp"),
+                "exit": st.get("exitCode"),
+                "latency": st.get("latency"),
+                "down_mbps": round((st.get("downloadBandwidth") or 0) / 1000, 1),
+                "up_mbps": round((st.get("uploadBandwidth") or 0) / 1000, 1),
+            })
+        out.sort(key=lambda x: x["timestamp"] or "", reverse=True)
+        out = out[:limit]
     return out
 
 
@@ -180,7 +215,11 @@ async def _collect_security(client: JNAPClient) -> dict:
     return sec
 
 
-async def poll(client: JNAPClient) -> State:
+async def poll(client: JNAPClient, include_slow: bool = True) -> State:
+    """One poll. Fast tier (nodes, clients, backhaul, WAN) always runs; the slow
+    tier (leases, security, radio, firmware, speedtest) runs only when
+    include_slow is set — the caller caches it between fast polls.
+    """
     start = time.time()
     st = State()
     try:
@@ -298,26 +337,28 @@ async def poll(client: JNAPClient) -> State:
         st.clients_per_node = per_node
 
         # DHCP leases (ARP-like view): merge leases + reservations + live status.
-        reserved: set[str] = set()
-        lan = await client.try_call("router/GetLANSettings")
-        if lan:
-            for r in (lan.get("dhcpSettings") or {}).get("reservations", []) or []:
-                reserved.add((r.get("macAddress") or "").upper())
-        by_mac = {c["mac"]: c for c in st.clients}
-        ld = await client.try_call("router/GetDHCPClientLeases")
-        if ld:
-            for lease in ld.get("leases", []) or []:
-                mac = (lease.get("macAddress") or "").upper()
-                c = by_mac.get(mac)
-                st.leases.append({
-                    "host": lease.get("hostName") or "",
-                    "ip": lease.get("ipAddress") or "",
-                    "mac": mac,
-                    "expiration": lease.get("expiration") or "",
-                    "type": "Reserved" if mac in reserved else "Dynamic",
-                    "online": bool(c and c.get("online")),
-                    "node": (c or {}).get("node", ""),
-                })
+        # Slow tier — leases change slowly.
+        if include_slow:
+            reserved: set[str] = set()
+            lan = await client.try_call("router/GetLANSettings")
+            if lan:
+                for r in (lan.get("dhcpSettings") or {}).get("reservations", []) or []:
+                    reserved.add((r.get("macAddress") or "").upper())
+            by_mac = {c["mac"]: c for c in st.clients}
+            ld = await client.try_call("router/GetDHCPClientLeases")
+            if ld:
+                for lease in ld.get("leases", []) or []:
+                    mac = (lease.get("macAddress") or "").upper()
+                    c = by_mac.get(mac)
+                    st.leases.append({
+                        "host": lease.get("hostName") or "",
+                        "ip": lease.get("ipAddress") or "",
+                        "mac": mac,
+                        "expiration": lease.get("expiration") or "",
+                        "type": "Reserved" if mac in reserved else "Dynamic",
+                        "online": bool(c and c.get("online")),
+                        "node": (c or {}).get("node", ""),
+                    })
 
         # Backhaul (parent + per-link radio metrics)
         bh = await client.try_call("nodes/diagnostics/GetBackhaulInfo")
@@ -356,8 +397,12 @@ async def poll(client: JNAPClient) -> State:
                 "ip": (wan.get("wanConnection") or {}).get("ipAddress"),
             }
 
-        st.security = await _collect_security(client)
-        st.radio = await _collect_radio(client, st.nodes)
+        # Slow tier — config/diagnostics that change rarely.
+        if include_slow:
+            st.security = await _collect_security(client)
+            st.radio = await _collect_radio(client, st.nodes)
+            st.firmware = await _collect_firmware(client, st.nodes)
+            st.speedtest = await _collect_speedtest(client)
 
         st.ok = True
     except Exception as exc:  # noqa: BLE001 - surface any failure to the GUI

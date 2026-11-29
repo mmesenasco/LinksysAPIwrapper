@@ -8,6 +8,7 @@ from pathlib import Path
 
 import base64
 import binascii
+import time
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -31,6 +32,10 @@ def _password() -> str:
 
 ROUTER_URL = os.getenv("ROUTER_URL", "http://192.168.1.1")
 POLL_INTERVAL = float(os.getenv("POLL_INTERVAL", "30"))
+# Fast tier: live data. Slow tier: config/diagnostics (leases, security, radio,
+# firmware, speedtest) — polled less often to spare the router.
+FAST_INTERVAL = float(os.getenv("FAST_INTERVAL", str(POLL_INTERVAL)))
+SLOW_INTERVAL = float(os.getenv("SLOW_INTERVAL", "300"))
 MQTT_HOST = os.getenv("MQTT_HOST")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_USER = os.getenv("MQTT_USERNAME")
@@ -47,10 +52,24 @@ _events = EventStore(DATA_DIR)
 _health = ClientHealth()
 
 
+_SLOW_FIELDS = ("security", "radio", "firmware", "speedtest", "leases")
+
+
 async def _loop(client: JNAPClient, pub: MQTTPublisher | None) -> None:
     global _state
+    last_slow = 0.0
+    slow_cache: dict = {}
     while True:
-        _state = await poll(client)
+        now = time.time()
+        do_slow = (now - last_slow) >= SLOW_INTERVAL
+        _state = await poll(client, include_slow=do_slow)
+        if do_slow and _state.ok:
+            last_slow = now
+            slow_cache = {k: getattr(_state, k) for k in _SLOW_FIELDS}
+        # carry the slow tier forward on fast cycles (or a failed slow poll)
+        for k, v in slow_cache.items():
+            if not getattr(_state, k):
+                setattr(_state, k, v)
         try:
             _events.update(_state)
             _health.update(_state.clients)
@@ -63,7 +82,7 @@ async def _loop(client: JNAPClient, pub: MQTTPublisher | None) -> None:
                 pub.publish(_state)
             except Exception as exc:  # noqa: BLE001
                 print(f"[mqtt] publish failed: {exc}", flush=True)
-        await asyncio.sleep(POLL_INTERVAL)
+        await asyncio.sleep(FAST_INTERVAL)
 
 
 @asynccontextmanager
