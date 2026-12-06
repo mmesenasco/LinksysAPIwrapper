@@ -362,6 +362,7 @@ async def poll(client: JNAPClient, include_slow: bool = True) -> State:
 
         # Backhaul (parent + per-link radio metrics)
         bh = await client.try_call("nodes/diagnostics/GetBackhaulInfo")
+        backhaul_ok = bh is not None   # distinguish "failed read" from "node absent"
         if bh:
             for b in bh.get("backhaulDevices", []):
                 wc = b.get("wirelessConnectionInfo") or {}
@@ -383,10 +384,17 @@ async def poll(client: JNAPClient, include_slow: bool = True) -> State:
                     )
                 )
 
-        # mark online nodes: master + any child seen in backhaul
+        # Mark online nodes: master + any child seen in backhaul. If the
+        # backhaul read FAILED (not merely empty), we can't tell — keep nodes
+        # online rather than falsely flapping every slave down for one cycle.
         seen_ips = {b.node_ip for b in st.backhaul}
         for node in st.nodes:
-            node.online = node.role == "Master" or node.ip in seen_ips
+            if node.role == "Master":
+                node.online = True
+            elif backhaul_ok:
+                node.online = node.ip in seen_ips
+            else:
+                node.online = True   # unknown read → don't declare down
 
         # WAN status (best effort; action name varies by firmware)
         wan = await client.try_call("router/GetWANStatus")

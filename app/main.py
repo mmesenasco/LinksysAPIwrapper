@@ -50,19 +50,25 @@ _state.error = "no poll yet"
 _client: JNAPClient | None = None   # shared master client, set in lifespan
 _events = EventStore(DATA_DIR)
 _health = ClientHealth()
+_last_ok = 0.0   # time of the last successful poll (for a tolerant healthcheck)
+# The service is "healthy" as long as it polled OK within this window; a single
+# router hiccup no longer flaps the container down in uptime monitors.
+HEALTH_GRACE = float(os.getenv("HEALTH_GRACE", str(max(180.0, FAST_INTERVAL * 4))))
 
 
 _SLOW_FIELDS = ("security", "radio", "firmware", "speedtest", "leases")
 
 
 async def _loop(client: JNAPClient, pub: MQTTPublisher | None) -> None:
-    global _state
+    global _state, _last_ok
     last_slow = 0.0
     slow_cache: dict = {}
     while True:
         now = time.time()
         do_slow = (now - last_slow) >= SLOW_INTERVAL
         _state = await poll(client, include_slow=do_slow)
+        if _state.ok:
+            _last_ok = now
         if do_slow and _state.ok:
             last_slow = now
             slow_cache = {k: getattr(_state, k) for k in _SLOW_FIELDS}
@@ -183,8 +189,15 @@ async def api_clients() -> JSONResponse:
 
 @app.get("/healthz")
 async def healthz() -> JSONResponse:
-    code = 200 if _state.ok else 503
-    return JSONResponse({"ok": _state.ok, "error": _state.error}, status_code=code)
+    # Liveness, not last-poll success: healthy while a poll succeeded within the
+    # grace window, so a single router hiccup doesn't flap uptime monitors.
+    fresh = _last_ok > 0 and (time.time() - _last_ok) < HEALTH_GRACE
+    code = 200 if fresh else 503
+    return JSONResponse(
+        {"ok": _state.ok, "fresh": fresh, "last_ok_age": round(time.time() - _last_ok, 1) if _last_ok else None,
+         "error": _state.error},
+        status_code=code,
+    )
 
 
 # --------------------------------------------------------------------------

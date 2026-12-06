@@ -39,6 +39,8 @@ class EventStore:
         self.known_macs: set[str] = set()
         self.last_channels: dict[str, tuple] = {}
         self.last_nodes: dict[str, bool] = {}
+        self.node_down_count: dict[str, int] = {}
+        self.node_is_down: set[str] = set()
         self.last_security: dict | None = None
         self.last_parents: dict[str, str] = {}
         self.last_24ch: dict[str, int] = {}
@@ -139,13 +141,21 @@ class EventStore:
         self.seeded = True
         self._persist_macs()
 
-        # --- node up/down ---
+        # --- node up/down (debounced: a node must read down for 2 consecutive
+        # polls before we log it, to avoid false flaps from a single missed
+        # GetBackhaulInfo read) ---
         cur_nodes = {n.name: n.online for n in state.nodes}
-        if self.last_nodes:
-            for name, on in cur_nodes.items():
-                prev = self.last_nodes.get(name)
-                if prev is not None and prev != on:
-                    self._add("node_up" if on else "node_down", now, node=name)
+        for name, on in cur_nodes.items():
+            if on:
+                if name in self.node_is_down:
+                    self._add("node_up", now, node=name)
+                    self.node_is_down.discard(name)
+                self.node_down_count[name] = 0
+            else:
+                self.node_down_count[name] = self.node_down_count.get(name, 0) + 1
+                if self.node_down_count[name] >= 2 and name not in self.node_is_down:
+                    self._add("node_down", now, node=name)
+                    self.node_is_down.add(name)
         self.last_nodes = cur_nodes
 
         # --- backhaul parent change (mesh re-optimization) ---
