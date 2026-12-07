@@ -40,9 +40,33 @@ async def list_reservations(client: JNAPClient) -> list[dict]:
     return (s.get("dhcpSettings") or {}).get("reservations") or []
 
 
+# GetLANSettings returns informational, read-only fields that SetLANSettings
+# refuses — the whole request is discarded if any is present. Prefix-length
+# limits (min/maxNetworkPrefixLength) sit at the top level; lease-minute limits
+# and the reservation caps sit inside dhcpSettings. Keep only the writable keys.
+_LAN_WRITABLE = ("ipAddress", "networkPrefixLength", "hostName", "isDHCPEnabled")
+_DHCP_READONLY = (
+    "minNetworkPrefixLength",
+    "maxNetworkPrefixLength",
+    "minAllowedDHCPLeaseMinutes",
+    "maxAllowedDHCPLeaseMinutes",
+    "maxReservationDescriptionLength",
+    "maxDHCPReservations",
+)
+
+
+def _build_set_payload(settings: dict) -> dict:
+    payload = {k: settings[k] for k in _LAN_WRITABLE if k in settings}
+    dhcp = dict(settings.get("dhcpSettings") or {})
+    for k in _DHCP_READONLY:
+        dhcp.pop(k, None)
+    payload["dhcpSettings"] = dhcp
+    return payload
+
+
 async def _save(client: JNAPClient, settings: dict) -> None:
-    # SetLANSettings takes the same shape GetLANSettings returns.
-    await client.call("router/SetLANSettings", settings)
+    # Strip the read-only fields before sending, or SetLANSettings rejects it.
+    await client.call("router/SetLANSettings", _build_set_payload(settings))
 
 
 async def add_reservation(
