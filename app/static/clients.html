@@ -48,7 +48,7 @@
   <div class="sub" id="meta">loading…</div>
   <div class="bar">
     <input type="search" id="q" placeholder="filter (name, IP, MAC, node, manufacturer…)">
-    <label><input type="checkbox" id="onlyonline" checked> online only</label>
+    <label title="Only devices with a live association right now. This firmware under-reports live state, so leave off to also see devices that are present (DHCP lease) or just not currently reported."><input type="checkbox" id="onlylive"> live only</label>
     <label><input type="checkbox" id="onlyproblem"> problems only</label>
     <span class="count" id="count"></span>
   </div>
@@ -95,6 +95,17 @@ function healthPill(h) {
   return `<span class="pill ${cls}" title="flaps ${h.flaps} · roams ${h.roams} · samples ${h.samples}">${label}${detail}</span>`;
 }
 const HEALTH_RANK = { flapping: 3, roaming: 2, weak: 1, stable: 0 };
+// 3-state status. "idle" = named device the mesh isn't currently reporting —
+// NOT confirmed offline (this firmware under-reports live client state).
+const STATUS = {
+  online: ['online', 'ok', 'live association now'],
+  lease:  ['present', 'wired', 'has an active DHCP lease; live state not reported'],
+  idle:   ['no live data', '', 'named device the mesh is not reporting right now — not confirmed offline'],
+};
+const statusPill = c => {
+  const [label, cls, tip] = STATUS[c.status] || STATUS[c.online ? 'online' : 'idle'];
+  return `<span class="pill ${cls||'off'}" title="${tip}">${label}</span>`;
+};
 const cmp = (a, b) => {
   let x = a[sortKey], y = b[sortKey];
   if (sortKey === '_health') { x = HEALTH_RANK[(a.health||{}).status] || 0; y = HEALTH_RANK[(b.health||{}).status] || 0; }
@@ -106,9 +117,9 @@ const cmp = (a, b) => {
 
 function render() {
   const q = document.getElementById('q').value.toLowerCase().trim();
-  const onlyOnline = document.getElementById('onlyonline').checked;
+  const onlyLive = document.getElementById('onlylive').checked;
   const onlyProblem = document.getElementById('onlyproblem').checked;
-  let rows = DATA.filter(c => !onlyOnline || c.online);
+  let rows = DATA.filter(c => !onlyLive || c.online);
   if (onlyProblem) rows = rows.filter(c => (c.health||{}).status && c.health.status !== 'stable');
   if (q) rows = rows.filter(c => Object.values(c).some(v => String(v ?? '').toLowerCase().includes(q)));
   rows.sort(cmp);
@@ -116,7 +127,7 @@ function render() {
   const tb = document.querySelector('#t tbody'); tb.innerHTML = '';
   for (const c of rows) {
     const tr = document.createElement('tr');
-    const online = c.online ? '<span class="pill ok">online</span>' : '<span class="pill off">offline</span>';
+    const online = statusPill(c);
     tr.innerHTML =
       `<td>${c.name||'—'}</td>`
       + `<td class="muted">${c.ip||'—'}</td>`
@@ -147,7 +158,7 @@ document.querySelectorAll('th').forEach(th => th.addEventListener('click', () =>
   render();
 }));
 document.getElementById('q').addEventListener('input', render);
-document.getElementById('onlyonline').addEventListener('change', render);
+document.getElementById('onlylive').addEventListener('change', render);
 document.getElementById('onlyproblem').addEventListener('change', render);
 
 async function load() {

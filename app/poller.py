@@ -69,6 +69,22 @@ def _props(dev: dict) -> dict:
     return {p["name"]: p.get("value") for p in dev.get("properties", []) or []}
 
 
+def _device_mac(dev: dict) -> str:
+    """MAC of a device even when GetDevices3 returns an empty "connections".
+    Falls back to knownMACAddresses / knownInterfaces, which the record keeps
+    even while the mesh is not reporting the device as connected."""
+    conns = dev.get("connections") or []
+    if conns and conns[0].get("macAddress"):
+        return conns[0]["macAddress"].upper()
+    for m in dev.get("knownMACAddresses") or []:
+        if m:
+            return m.upper()
+    for itf in dev.get("knownInterfaces") or []:
+        if itf.get("macAddress"):
+            return itf["macAddress"].upper()
+    return ""
+
+
 def _safe_radio(r: dict) -> dict:
     """Extract a radio's config WITHOUT any secret (passphrases are dropped)."""
     s = r.get("settings") or {}
@@ -282,18 +298,36 @@ async def poll(client: JNAPClient, include_slow: bool = True) -> State:
                 f"http://{node.ip}", "networkconnections/GetNetworkConnections"))
 
         # Pass 2: clients (everything that is not a node).
+        # IMPORTANT: on this firmware GetDevices3 returns an empty "connections"
+        # for many clients that are in fact online (confirmed with a wired/Wi-Fi
+        # PC that showed connections=[]), so connection presence is NOT a
+        # reliable online signal. We therefore show every *named* device and
+        # derive a best-effort status from live associations
+        # (GetNetworkConnections) and, on the slow tier, DHCP leases — we never
+        # declare a named device "offline" just because the mesh stopped
+        # reporting it. Records with no name and no live trace (the hundreds of
+        # stale randomized-MAC phone entries the Velop keeps for years) are
+        # dropped from the list.
         per_node: dict[str, int] = {}
         for dev in devices:
             if dev.get("nodeType") is not None:
                 continue
             conns = dev.get("connections") or []
-            online = bool(conns)
             conn = conns[0] if conns else {}
             props = _props(dev)
             model = dev.get("model") or {}
             unit = dev.get("unit") or {}
-            mac = (conn.get("macAddress") or "").upper()
+            mac = _device_mac(dev)
             nd = netmap.get(mac)
+            named = bool((props.get("userDeviceName") or "").strip())
+            live = nd is not None or bool(conns)   # positive live evidence
+            if not named and not live:
+                continue   # stale junk record — not shown, not deleted
+            # Honest status: "online" only with live evidence; otherwise "idle"
+            # (named but currently unreported — NOT offline). The slow-tier
+            # lease pass below may upgrade an idle client to "lease".
+            status = "online" if live else "idle"
+            online = live
             # GetNetworkConnections nests wireless info under "wireless";
             # its absence (for an entry that exists) means a wired client.
             wl = (nd or {}).get("wireless") or {}
@@ -307,13 +341,13 @@ async def poll(client: JNAPClient, include_slow: bool = True) -> State:
             elif nd is not None:
                 connection = "Wired"
             else:
-                connection = ""   # online but unknown -> show "—", never guess
-            parent = conn.get("parentDeviceID")
+                connection = ""   # unknown -> show "—", never guess
+            parent = conn.get("parentDeviceID") or (nd or {}).get("parentDeviceID")
             node_name = id_to_name.get(parent, "") if parent else ""
             st.clients.append({
                 "name": props.get("userDeviceName") or dev.get("friendlyName") or "?",
                 "mac": mac,
-                "ip": conn.get("ipAddress", ""),
+                "ip": conn.get("ipAddress") or (nd or {}).get("ipAddress", ""),
                 "ipv6": conn.get("ipv6Address", ""),
                 "node": node_name,
                 "type": props.get("userDeviceType") or model.get("deviceType", ""),
@@ -328,6 +362,8 @@ async def poll(client: JNAPClient, include_slow: bool = True) -> State:
                 "guest": guest,
                 "rate_mbps": rate,
                 "online": online,
+                "status": status,
+                "named": named,
             })
             if online:
                 key = node_name or "?"
@@ -350,6 +386,14 @@ async def poll(client: JNAPClient, include_slow: bool = True) -> State:
                 for lease in ld.get("leases", []) or []:
                     mac = (lease.get("macAddress") or "").upper()
                     c = by_mac.get(mac)
+                    # A current DHCP lease is ARP-like evidence the device is on
+                    # the network: upgrade an "idle" (named, unreported) client
+                    # to "lease" so the UI stops implying it is gone.
+                    if c is not None and c.get("status") == "idle":
+                        c["status"] = "lease"
+                        # fill in what the mesh didn't report, from the lease
+                        if not c.get("ip"):
+                            c["ip"] = lease.get("ipAddress") or ""
                     st.leases.append({
                         "host": lease.get("hostName") or "",
                         "ip": lease.get("ipAddress") or "",
